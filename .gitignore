@@ -1,0 +1,11 @@
+# Build output
+/spaceboard
+
+# Browser-test artifacts
+/.playwright/
+/.playwright-cli/
+/output/
+
+# Editor and operating-system files
+.DS_Store
+*.swp
