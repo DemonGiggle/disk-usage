@@ -29,6 +29,12 @@ index.
   metadata operations become slow and restores it when the device recovers.
 - Directory discovery is coordinator-owned, so the queue and goroutine count
   stay bounded instead of recursively spawning work.
+- `/proc`, `/sys`, `/dev`, `/run`, `/mnt`, and `/media` are ignored by default.
+  The list is editable before every scan; custom relative paths are resolved
+  from the selected scan root, and browser storage preserves edits across
+  launches.
+- Live progress shows a bounded history of recently scanned folders. Completed
+  results identify the scan root, excluded subtrees, and total folder coverage.
 - Symbolic links are counted neither as files nor traversed, preventing loops.
 - Permission errors are recorded and surfaced without aborting the scan.
 

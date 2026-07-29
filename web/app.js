@@ -6,6 +6,9 @@ const state = {
   parent: new Map(),
   poll: null,
   view: "map",
+  ignores: ["/proc", "/sys", "/dev", "/run", "/mnt", "/media"],
+  defaultIgnores: ["/proc", "/sys", "/dev", "/run", "/mnt", "/media"],
+  ignoreDirty: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -17,11 +20,21 @@ const refs = {
 };
 
 document.addEventListener("DOMContentLoaded", () => {
+  loadStoredIgnores();
   loadDisks();
+  renderIgnores();
   refs.scan.addEventListener("click", startScan);
   refs.path.addEventListener("keydown", (event) => event.key === "Enter" && startScan());
   $("#cancelButton").addEventListener("click", cancelScan);
   $("#themeButton").addEventListener("click", toggleTheme);
+  $("#addIgnore").addEventListener("click", addIgnore);
+  $("#ignoreInput").addEventListener("keydown", (event) => event.key === "Enter" && addIgnore());
+  $("#resetIgnores").addEventListener("click", () => {
+    state.ignores = [...state.defaultIgnores];
+    state.ignoreDirty = true;
+    storeIgnores();
+    renderIgnores();
+  });
   document.querySelectorAll(".view-switch button").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.view));
   });
@@ -32,6 +45,11 @@ async function loadDisks() {
   try {
     const response = await fetch("/api/disks");
     const data = await response.json();
+    if (Array.isArray(data.defaultIgnores)) {
+      state.defaultIgnores = [...data.defaultIgnores];
+      if (!state.ignoreDirty) state.ignores = [...data.defaultIgnores];
+      renderIgnores();
+    }
     refs.disks.innerHTML = "";
     data.disks.forEach((disk) => {
       const used = disk.total ? Math.round((disk.used / disk.total) * 100) : 0;
@@ -61,7 +79,7 @@ async function startScan() {
     const response = await fetch("/api/scans", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({path, workers: Number(refs.workers.value), mode: refs.mode.value}),
+      body: JSON.stringify({path, workers: Number(refs.workers.value), mode: refs.mode.value, ignore: state.ignores}),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Unable to start scan");
@@ -114,7 +132,8 @@ function updateProgress(job) {
   $("#scanBytes").textContent = formatBytes(p.bytes || 0);
   $("#scanWorkers").textContent = `${p.workers || "—"} / ${p.maxWorkers || "—"}`;
   const profile = p.drive === "hdd" ? "Mechanical-drive mode" : p.drive === "ssd" ? "Solid-state mode" : "Adaptive mode";
-  $("#adaptiveNote").textContent = `${profile} · concurrency automatically adjusts to directory response time · ${formatNumber(p.queued || 0)} folders queued`;
+  $("#adaptiveNote").textContent = `${profile} · concurrency automatically adjusts to directory response time · ${formatNumber(p.queued || 0)} folders queued · ${formatNumber(p.skipped || 0)} paths skipped`;
+  renderRecentFolders(job.recentFolders || []);
 }
 
 async function cancelScan() {
@@ -138,9 +157,103 @@ function showResult(job) {
   $("#scanDuration").textContent = formatDuration(job.durationMs);
   $("#totalDirs").textContent = formatNumber(job.progress.directories);
   $("#totalFiles").textContent = formatNumber(job.progress.files);
+  $("#totalSkipped").textContent = formatNumber(job.progress.skipped);
   $("#totalErrors").textContent = formatNumber(job.progress.errors);
   $("#driveType").textContent = job.progress.drive || "unknown";
+  $("#scanRoot").textContent = job.path;
+  $("#scanRoot").title = job.path;
+  renderCoverageIgnores(job.ignored || []);
   navigate(state.root);
+}
+
+function renderRecentFolders(paths) {
+  const container = $("#recentFolders");
+  container.innerHTML = "";
+  if (!paths.length) {
+    container.innerHTML = "<code>Waiting for the first folder…</code>";
+    return;
+  }
+  [...paths].reverse().forEach((path) => {
+    const item = document.createElement("code");
+    item.textContent = path;
+    item.title = path;
+    container.appendChild(item);
+  });
+}
+
+function renderCoverageIgnores(paths) {
+  const container = $("#coverageIgnores");
+  container.innerHTML = "";
+  if (!paths.length) {
+    container.innerHTML = "<code>None</code>";
+    return;
+  }
+  paths.forEach((path) => {
+    const item = document.createElement("code");
+    item.textContent = path;
+    item.title = path;
+    container.appendChild(item);
+  });
+}
+
+function addIgnore() {
+  const input = $("#ignoreInput");
+  const value = input.value.trim();
+  if (!value) return;
+  if (!state.ignores.includes(value)) state.ignores.push(value);
+  state.ignoreDirty = true;
+  storeIgnores();
+  input.value = "";
+  renderIgnores();
+  input.focus();
+}
+
+function renderIgnores() {
+  const list = $("#ignoreList");
+  list.innerHTML = "";
+  if (!state.ignores.length) {
+    list.innerHTML = `<span class="tree-muted">Nothing is excluded.</span>`;
+    return;
+  }
+  state.ignores.forEach((path, index) => {
+    const chip = document.createElement("span");
+    chip.className = "ignore-chip";
+    const label = document.createElement("span");
+    label.textContent = path;
+    label.title = path;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Include ${path} in scans`);
+    remove.addEventListener("click", () => {
+      state.ignores.splice(index, 1);
+      state.ignoreDirty = true;
+      storeIgnores();
+      renderIgnores();
+    });
+    chip.append(label, remove);
+    list.appendChild(chip);
+  });
+}
+
+function loadStoredIgnores() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("spaceboard-ignores"));
+    if (Array.isArray(saved) && saved.every((value) => typeof value === "string")) {
+      state.ignores = [...saved];
+      state.ignoreDirty = true;
+    }
+  } catch {
+    localStorage.removeItem("spaceboard-ignores");
+  }
+}
+
+function storeIgnores() {
+  try {
+    localStorage.setItem("spaceboard-ignores", JSON.stringify(state.ignores));
+  } catch {
+    // Scanning still works when browser storage is unavailable.
+  }
 }
 
 function indexTree(node, parent) {

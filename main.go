@@ -47,7 +47,10 @@ func (s *server) disks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"disks": listDisks()})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"disks":          listDisks(),
+		"defaultIgnores": defaultIgnorePaths(),
+	})
 }
 
 func (s *server) startScan(w http.ResponseWriter, r *http.Request) {
@@ -57,9 +60,10 @@ func (s *server) startScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Path    string `json:"path"`
-		Workers int    `json:"workers"`
-		Mode    string `json:"mode"`
+		Path    string    `json:"path"`
+		Workers int       `json:"workers"`
+		Mode    string    `json:"mode"`
+		Ignore  *[]string `json:"ignore"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid scan request")
@@ -93,7 +97,11 @@ func (s *server) startScan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Mode must be auto, ssd, or hdd")
 		return
 	}
-	job := s.scans.start(path, input.Workers, input.Mode)
+	ignored := defaultIgnorePaths()
+	if input.Ignore != nil {
+		ignored = *input.Ignore
+	}
+	job := s.scans.start(path, input.Workers, input.Mode, ignored)
 	writeJSON(w, http.StatusAccepted, job.snapshot())
 }
 

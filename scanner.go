@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +28,7 @@ type scanProgress struct {
 	Bytes       int64  `json:"bytes"`
 	Errors      int64  `json:"errors"`
 	Queued      int64  `json:"queued"`
+	Skipped     int64  `json:"skipped"`
 	Workers     int    `json:"workers"`
 	MaxWorkers  int    `json:"maxWorkers"`
 	Drive       string `json:"drive"`
@@ -43,6 +45,8 @@ type scanJob struct {
 	Result     *node        `json:"result,omitempty"`
 	Error      string       `json:"error,omitempty"`
 	Warnings   []string     `json:"warnings,omitempty"`
+	Ignored    []string     `json:"ignored,omitempty"`
+	Recent     []string     `json:"recentFolders,omitempty"`
 	ctx        context.Context
 	stop       context.CancelFunc
 	mu         sync.RWMutex
@@ -58,12 +62,12 @@ func newScanManager() *scanManager {
 	return &scanManager{jobs: make(map[string]*scanJob)}
 }
 
-func (m *scanManager) start(path string, workers int, mode string) *scanJob {
+func (m *scanManager) start(path string, workers int, mode string, ignored []string) *scanJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	id := fmt.Sprintf("%x-%x", time.Now().UnixMilli(), m.seq.Add(1))
 	job := &scanJob{
 		ID: id, Path: path, Status: "scanning", StartedAt: time.Now(),
-		ctx: ctx, stop: cancel,
+		Ignored: normalizeIgnorePaths(path, ignored), ctx: ctx, stop: cancel,
 	}
 	m.mu.Lock()
 	m.jobs[id] = job
@@ -103,6 +107,8 @@ func (j *scanJob) snapshot() map[string]any {
 	if len(j.Warnings) > 0 {
 		out["warnings"] = append([]string(nil), j.Warnings...)
 	}
+	out["ignored"] = append([]string(nil), j.Ignored...)
+	out["recentFolders"] = append([]string(nil), j.Recent...)
 	return out
 }
 
@@ -116,6 +122,7 @@ type dirResult struct {
 	children  []dirTask
 	fileBytes int64
 	files     int64
+	skipped   int64
 	err       error
 	elapsed   time.Duration
 }
@@ -147,7 +154,7 @@ func (j *scanJob) run(requested int, mode string) {
 			defer workers.Done()
 			for task := range jobs {
 				start := time.Now()
-				result := scanDirectory(j.ctx, task)
+				result := scanDirectory(j.ctx, task, j.Path, j.Ignored)
 				result.elapsed = time.Since(start)
 				select {
 				case results <- result:
@@ -212,11 +219,15 @@ func (j *scanJob) run(requested int, mode string) {
 			j.Progress.Directories++
 			j.Progress.Files += result.files
 			j.Progress.Bytes += result.fileBytes
+			j.Progress.Skipped += result.skipped
 			j.Progress.Queued = int64(len(queue))
 			j.Progress.Workers = target
 			j.Progress.MaxWorkers = maxWorkers
 			j.Progress.Drive = drive
 			j.DurationMS = time.Since(j.StartedAt).Milliseconds()
+			if result.err == nil {
+				j.recordRecentLocked(result.task.path)
+			}
 			j.mu.Unlock()
 		}
 	}
@@ -241,7 +252,15 @@ func (j *scanJob) run(requested int, mode string) {
 	j.Status = "complete"
 }
 
-func scanDirectory(ctx context.Context, task dirTask) dirResult {
+func (j *scanJob) recordRecentLocked(path string) {
+	const recentLimit = 6
+	j.Recent = append(j.Recent, path)
+	if len(j.Recent) > recentLimit {
+		j.Recent = append(j.Recent[:0], j.Recent[len(j.Recent)-recentLimit:]...)
+	}
+}
+
+func scanDirectory(ctx context.Context, task dirTask, root string, ignored []string) dirResult {
 	result := dirResult{task: task}
 	entries, err := os.ReadDir(task.path)
 	if err != nil {
@@ -255,6 +274,10 @@ func scanDirectory(ctx context.Context, task dirTask) dirResult {
 		}
 		path := filepath.Join(task.path, entry.Name())
 		if entry.IsDir() {
+			if shouldIgnorePath(root, path, ignored) {
+				result.skipped++
+				continue
+			}
 			child := &node{Name: entry.Name(), Path: path}
 			result.children = append(result.children, dirTask{path: path, n: child})
 			continue
@@ -269,6 +292,49 @@ func scanDirectory(ctx context.Context, task dirTask) dirResult {
 		}
 	}
 	return result
+}
+
+func defaultIgnorePaths() []string {
+	return []string{"/proc", "/sys", "/dev", "/run", "/mnt", "/media"}
+}
+
+func normalizeIgnorePaths(root string, values []string) []string {
+	seen := make(map[string]bool)
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(root, value)
+		}
+		absolute, err := filepath.Abs(value)
+		if err != nil {
+			continue
+		}
+		absolute = filepath.Clean(absolute)
+		if !seen[absolute] {
+			seen[absolute] = true
+			normalized = append(normalized, absolute)
+		}
+	}
+	sort.Strings(normalized)
+	return normalized
+}
+
+func shouldIgnorePath(root, candidate string, ignored []string) bool {
+	candidate = filepath.Clean(candidate)
+	if root != "" && candidate == filepath.Clean(root) {
+		return false
+	}
+	for _, ignoredPath := range ignored {
+		ignoredPath = filepath.Clean(ignoredPath)
+		if candidate == ignoredPath || strings.HasPrefix(candidate, ignoredPath+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func computeTotals(n *node) (int64, int64, int64) {

@@ -56,6 +56,18 @@
               </select>
             </label>
           </div>
+          <div class="ignore-box">
+            <div class="ignore-head">
+              <span>Ignored paths</span>
+              <button type="button" id="resetIgnores">Restore defaults</button>
+            </div>
+            <div class="ignore-list" id="ignoreList" aria-label="Paths excluded from scanning"></div>
+            <div class="ignore-add">
+              <input id="ignoreInput" placeholder="/path/to/skip or relative/path" autocomplete="off" spellcheck="false">
+              <button type="button" id="addIgnore">Add</button>
+            </div>
+            <small>Each path and everything below it will be skipped. Relative paths start from the folder being scanned.</small>
+          </div>
         </div>
       </section>
 
@@ -77,6 +89,10 @@
           <div><strong id="scanWorkers">4 / 4</strong><span>active worker limit</span></div>
         </div>
         <p class="adaptive-note" id="adaptiveNote"></p>
+        <div class="recent-scan">
+          <span>Recently scanned</span>
+          <div id="recentFolders"><code>Waiting for the first folder…</code></div>
+        </div>
       </section>
 
       <section class="workspace hidden" id="workspace">
@@ -130,9 +146,16 @@
             <dl>
               <div><dt>Folders</dt><dd id="totalDirs">—</dd></div>
               <div><dt>Files</dt><dd id="totalFiles">—</dd></div>
+              <div><dt>Skipped paths</dt><dd id="totalSkipped">—</dd></div>
               <div><dt>Unreadable</dt><dd id="totalErrors">—</dd></div>
               <div><dt>Storage type</dt><dd id="driveType">—</dd></div>
             </dl>
+            <div class="coverage-block">
+              <span>Scanned root</span>
+              <code id="scanRoot">—</code>
+              <span>Excluded subtrees</span>
+              <div class="coverage-ignores" id="coverageIgnores"></div>
+            </div>
           </article>
         </div>
       </section>
